@@ -1,3 +1,6 @@
 @echo off
+setlocal
 python "%~dp0..\automation.py" build --config Debug %*
-exit /b %errorlevel%
+set "result=%errorlevel%"
+pause
+exit /b %result%

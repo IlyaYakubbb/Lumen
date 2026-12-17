@@ -12,6 +12,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
+# compiler options
+if(MSVC)
+    add_compile_options(/W4 /external:anglebrackets /external:W0)
+endif()
+
 # targets
 include(Automation/CMake/CMakeHelpers.cmake)
 add_subdirectory(Engine)

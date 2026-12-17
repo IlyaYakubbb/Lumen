@@ -4,6 +4,8 @@ function(collect_sources output root)
 
     file(GLOB_RECURSE sources "${root}/*.cpp" "${root}/*.h" "${root}/*.hpp")
     source_group(TREE "${root}" PREFIX "${prefix}" FILES ${sources})
+
+    list(APPEND sources "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt")
     set(${output} "${sources}" PARENT_SCOPE)
 endfunction()
 
@@ -11,7 +13,7 @@ function(setup_pch target header creator)
     if(MSVC)
         cmake_path(ABSOLUTE_PATH header NORMALIZE)
         target_sources(${target} PRIVATE "${creator}")
-        target_compile_options(${target} PRIVATE /Zc:preprocessor "/FI${header}" "/Yu${header}" "/Fp$(IntDir)${target}.pch")
+        target_compile_options(${target} PRIVATE "/FI${header}" "/Yu${header}" "/Fp$(IntDir)${target}.pch")
         set_property(SOURCE "${creator}" APPEND PROPERTY COMPILE_OPTIONS "/Yc${header}")
     else()
         target_precompile_headers(${target} PRIVATE "${header}")

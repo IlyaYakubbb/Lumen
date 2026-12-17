@@ -1,96 +1,130 @@
-"""Build and format Lumen from any working directory."""
-
 import argparse
 import os
 import shutil
 import subprocess
 import sys
+from enum import StrEnum
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-WINDOWS = sys.platform == "win32"
-PLATFORM = "windows" if WINDOWS else "linux"
-BUILD = ROOT / "_build"
-CONAN = ROOT / "Automation" / "Conan"
-SOURCES = ("Engine/Source", "SandBox/Source")
-EXTENSIONS = {".cpp", ".h", ".hpp"}
+
+# Enums
+class BuildType(StrEnum):
+    Debug = "Debug"
+    Release = "Release"
 
 
-def run(*args):
-    subprocess.run(args, cwd=ROOT, check=True)
+class Action(StrEnum):
+    CLEAN = "clean"
+    GENERATE = "generate"
+    BUILD = "build"
+    FORMAT = "clang_format"
+
+
+# Paths
+class Paths:
+    ROOT_FOLDER = Path(__file__).resolve().parents[1]
+    AUTOMATION_FOLDER = ROOT_FOLDER / "Automation"
+    CONAN_FOLDER = AUTOMATION_FOLDER / "Conan"
+    SCRIPTS_FOLDER = AUTOMATION_FOLDER / "Scripts"
+    ENGINE_FOLDER = ROOT_FOLDER / "Engine"
+    SANDBOX_FOLDER = ROOT_FOLDER / "SandBox"
+    BUILD_FOLDER = ROOT_FOLDER / "_build"
+    CONAN_TOOLCHAIN_FOLDER = BUILD_FOLDER / "conan_toolchain.cmake"
+
+
+# Manual configuration
+class Config:
+    PLATFORMS = {
+        "win32": {
+            "cmake_args": ["-G", "Visual Studio 18 2026", "-A", "x64"],
+            "conan_profile_prefix": "win",
+        },
+    }
+    SOURCE_FOLDERS = (
+        Paths.ENGINE_FOLDER / "Source",
+        Paths.SANDBOX_FOLDER / "Source",
+    )
+
+
+# Build
+def run_command(command):
+    subprocess.run(command, cwd=Paths.ROOT_FOLDER, check=True)
 
 
 def clean():
-    if BUILD.is_symlink() or BUILD.resolve() != BUILD:
-        raise RuntimeError(f"Refusing to clean a redirected build directory: {BUILD}")
-    if BUILD.exists():
-        shutil.rmtree(BUILD)
+    if Paths.BUILD_FOLDER.exists():
+        shutil.rmtree(Paths.BUILD_FOLDER)
+        print(f"Removed {Paths.BUILD_FOLDER}.")
 
 
-def build(config):
-    folder = BUILD if WINDOWS else BUILD / "linux" / config
-    profile = CONAN / "Profiles" / PLATFORM
-    settings = ["-s:h", f"build_type={config}", "-s:b", "build_type=Release"]
-    if WINDOWS:
-        generator = ["-G", "Visual Studio 18 2026", "-A", "x64"]
-        settings += ["-s:h", f"compiler.runtime_type={config}"]
-    else:
-        version = subprocess.check_output(["g++", "-dumpversion"], text=True).strip().split(".")[0]
-        settings += ["-s:a", f"compiler.version={version}"]
-        generator = ["-G", "Ninja", f"-DCMAKE_BUILD_TYPE={config}"]
-
-    run("conan", "install", CONAN, "-of", folder, "-pr:h", profile, "-pr:b", profile,
-        *settings, "--build=missing")
-    run("cmake", "-S", ".", "-B", folder, *generator, "--toolchain", folder / "conan_toolchain.cmake")
-    run("cmake", "--build", folder, "--config", config, "--parallel")
+def install_dependencies(profile_name):
+    profile_path = Paths.CONAN_FOLDER / "Profiles" / profile_name
+    run_command(["conan", "install", Paths.CONAN_FOLDER, "-of", Paths.BUILD_FOLDER,
+                 "-pr:a", profile_path, "--build=missing"])
 
 
-def staged_files():
-    names = subprocess.check_output(
-        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR", "--", *SOURCES], cwd=ROOT
-    )
-    return [Path(os.fsdecode(name)) for name in names.split(b"\0") if name]
+def generate_project_files(configuration):
+    platform = Config.PLATFORMS.get(sys.platform)
+    if platform is None:
+        sys.exit(f"Unsupported build platform: {sys.platform}")
+
+    install_dependencies(platform["conan_profile_prefix"] + configuration.value)
+
+    command = [
+        "cmake", "-S", Paths.ROOT_FOLDER, "-B", Paths.BUILD_FOLDER,
+        *platform["cmake_args"], "--toolchain", Paths.CONAN_TOOLCHAIN_FOLDER,
+    ]
+    run_command(command)
 
 
-def format_sources(check, staged):
-    paths = staged_files() if staged else (p.relative_to(ROOT) for src in SOURCES for p in (ROOT / src).rglob("*"))
-    files = sorted(p for p in paths if p.suffix in EXTENSIONS and (ROOT / p).is_file() and not (ROOT / p).is_symlink())
-    for start in range(0, len(files), 64):
-        batch = files[start:start + 64]
-        diff = ["git", "diff", "--quiet", "--", *batch]
-        if staged and subprocess.run(diff, cwd=ROOT).returncode:
-            raise RuntimeError("Partially staged C++ files detected. Format and stage the intended changes first.")
-        flags = ["--dry-run", "--Werror"] if check else ["-i"]
-        run("clang-format", "--style=file:Automation/.clang-format", *flags, *batch)
-        if staged and subprocess.run(diff, cwd=ROOT).returncode:
-            raise RuntimeError("Formatting changed files. Review and stage them before retrying.")
+def build_project(configuration):
+    generate_project_files(configuration)
+    run_command(["cmake", "--build", Paths.BUILD_FOLDER, "--config", configuration.value, "--parallel"])
 
 
+# Formatting
+def get_source_files(source_dir, extensions):
+    source_files = []
+    for root, _, files in os.walk(source_dir):
+        for file in files:
+            if any(file.endswith(ext) for ext in extensions):
+                source_files.append(os.path.join(root, file))
+    return source_files
+
+
+def run_clang_format(source_dir):
+    extensions = [".cpp", ".h", ".hpp"]
+    format_sources = get_source_files(source_dir, extensions)
+
+    if not format_sources:
+        print(f"No matching source files found in {source_dir}.")
+        return
+
+    command = ["clang-format", "--style=file:Automation/.clang-format", "-i"] + format_sources
+    run_command(command)
+
+
+def format_project():
+    for source_dir in Config.SOURCE_FOLDERS:
+        run_clang_format(source_dir)
+
+
+# Command line
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["clean", "build", "format_src"])
-    parser.add_argument("--config", choices=["Debug", "Release", "All"], default="Debug")
-    parser.add_argument("--clean", action="store_true")
-    parser.add_argument("--check", action="store_true")
-    parser.add_argument("--staged", action="store_true")
+    parser = argparse.ArgumentParser(description="Lumen automation")
+    parser.add_argument("action", type=Action, choices=list(Action), help="Action to perform")
+    parser.add_argument("--config", "--configuration", type=BuildType, choices=list(BuildType),
+                        default=BuildType.Debug, help="Build configuration")
     args = parser.parse_args()
 
-    if args.action == "format_src":
-        format_sources(args.check, args.staged)
-        return
-    if not WINDOWS and sys.platform != "linux":
-        sys.exit(f"Unsupported build platform: {sys.platform}")
-    if args.action == "clean" or args.clean:
-        clean()
-    if args.action == "build":
-        for config in (["Debug", "Release"] if args.config == "All" else [args.config]):
-            build(config)
+    actions = {
+        Action.CLEAN: clean,
+        Action.GENERATE: lambda: generate_project_files(args.config),
+        Action.BUILD: lambda: build_project(args.config),
+        Action.FORMAT: format_project,
+    }
+    actions[args.action]()
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except subprocess.CalledProcessError as error:
-        sys.exit(error.returncode)
-    except (OSError, RuntimeError) as error:
-        sys.exit(str(error))
+    main()

@@ -1,7 +1,4 @@
 #!/bin/sh
 set -eu
 
-case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*) exec cmd.exe //d //c 'Automation\Scripts\format_src.bat --staged' ;;
-    *) exec python3 Automation/automation.py format_src --staged ;;
-esac
+exec python Automation/automation.py clang_format
